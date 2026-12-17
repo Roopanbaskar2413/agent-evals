@@ -195,7 +195,11 @@ class GeminiProvider(Provider):
                 parts = []
                 if message.get("content"):
                     parts.append({"text": message["content"]})
-                for call in message.get("tool_calls") or []:
+                # agent.py only runs the first tool call of a step and sends
+                # back one result, so echo only that call. Echoing every call
+                # makes Gemini reject the next request (call/response count
+                # mismatch) whenever the model asks for two tools at once.
+                for call in (message.get("tool_calls") or [])[:1]:
                     part = {
                         "functionCall": {
                             "name": call["function"]["name"],

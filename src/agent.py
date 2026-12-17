@@ -1,10 +1,11 @@
 import argparse
 import json
-import re
-from pydantic import BaseModel
+import math
+from pydantic import BaseModel, ValidationError
 from src.db_tools import SCHEMA, run_query
 from src.grading import load_questions, is_correct, summarize
 from src.providers import get_provider
+from src.results_io import results_writer
 
 FINAL_ANSWER_PROMPT = "What is your final numeric answer? Reply with just the number."
 
@@ -74,14 +75,39 @@ def questions_tag(path: str) -> str:
     return base
 
 
-def get_arg(args: dict, key: str):
+def get_arg(args, key: str):
     """Small models sometimes rename the one declared argument (e.g. 'a'
-    instead of 'number'). With only one parameter, any single value is it."""
+    instead of 'number'). With only one parameter, any single value is it.
+    Some providers hand arguments back as a JSON string instead of a dict."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(args, dict):
+        return None
     if key in args:
         return args[key]
     if len(args) == 1:
         return next(iter(args.values()))
     return None
+
+
+def to_number(value):
+    """Turn a model-supplied answer into a float, or None if it isn't one.
+    Accepts numbers, numeric strings (with thousands commas), and a
+    one-item list. Rejects bools, NaN and infinity."""
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def normalize_quotes(sql: str) -> str:
@@ -92,14 +118,28 @@ def normalize_quotes(sql: str) -> str:
     return sql
 
 
-def is_whole_number(result_str: str) -> bool:
-    """True if the first number in a run_sql result string has no
-    fractional part (e.g. '[(77,)]' -> True, '[(291.52,)]' -> False)."""
-    match = re.search(r"-?\d+\.?\d*", result_str or "")
-    if not match:
-        return False
-    value = float(match.group())
-    return value == int(value)
+def is_whole_number(rows) -> bool:
+    """True if the run_sql result holds at least one number and every
+    number in it is whole (e.g. [(77,)] -> True, [(291.52,)] -> False,
+    [(3, 291.52)] -> False). Text cells such as dates or names are
+    ignored. Used by --precision-only to skip the extra call when there
+    are no decimals to lose.
+
+    Earlier versions read only the first number in the result's text, so
+    a row like (3, 291.52) or ('2026-03-01', 5.5) counted as whole and
+    silently skipped the decimal fix."""
+    numbers = [cell for row in rows or [] for cell in row
+               if isinstance(cell, (int, float)) and not isinstance(cell, bool)]
+    return bool(numbers) and all(float(n).is_integer() for n in numbers)
+
+
+def parse_final_answer(content):
+    """Parse a FinalAnswer from a structured-output reply, or None if the
+    model returned something that isn't valid JSON for the schema."""
+    try:
+        return FinalAnswer.model_validate_json(content or "").number
+    except ValidationError:
+        return None
 
 
 def answer(question: str, provider, nudge: bool = False, normalize: bool = False,
@@ -119,6 +159,7 @@ def answer(question: str, provider, nudge: bool = False, normalize: bool = False
     nudges = 0
     used_submit_tool = False
     last_sql_output = None
+    last_sql_rows = None
 
     for step in range(1, MAX_STEPS + 1):
         steps_used = step
@@ -148,25 +189,32 @@ def answer(question: str, provider, nudge: bool = False, normalize: bool = False
         args = call["function"]["arguments"]
 
         if name == "submit_answer":
-            value = get_arg(args, "number")
+            raw = get_arg(args, "number")
+            value = to_number(raw)
             if value is None:
                 error = f"submit_answer called with unreadable arguments: {args}"
                 trajectory.append({"step": step, "tool": name, "input": args, "output": error})
                 break
-            got = float(value)
+            got = value
             used_submit_tool = True
             trajectory.append({"step": step, "tool": name, "input": args, "output": got})
             break
 
         if name == "run_sql":
-            sql = get_arg(args, "sql") or ""
-            if normalize:
-                sql = normalize_quotes(sql)
-            try:
-                output = run_query(sql)
-                last_sql_output = str(output)
-            except Exception as e:
-                output = f"{type(e).__name__}: {e}"
+            sql = get_arg(args, "sql")
+            if sql is None:
+                sql = ""
+            if not isinstance(sql, str):
+                output = f"TypeError: sql must be a string, got {type(sql).__name__}"
+            else:
+                if normalize:
+                    sql = normalize_quotes(sql)
+                try:
+                    output = run_query(sql)
+                    last_sql_output = str(output)
+                    last_sql_rows = output
+                except Exception as e:
+                    output = f"{type(e).__name__}: {e}"
         else:
             output = f"unknown tool: {name}"
 
@@ -182,8 +230,11 @@ def answer(question: str, provider, nudge: bool = False, normalize: bool = False
         tokens_in += response["prompt_eval_count"]
         tokens_out += response["eval_count"]
         cost_usd += response["cost_usd"]
-        parsed = FinalAnswer.model_validate_json(response["message"]["content"])
-        got = parsed.number
+        parsed = parse_final_answer(response["message"]["content"])
+        if parsed is None:
+            error = "structured_final reply was not valid JSON; kept the submitted answer"
+        else:
+            got = parsed
         trajectory.append({"step": steps_used + 1, "tool": "structured_final", "input": None, "output": got})
 
     if final_from_result and used_submit_tool:
@@ -191,7 +242,7 @@ def answer(question: str, provider, nudge: bool = False, normalize: bool = False
             got = None
             trajectory.append({"step": steps_used + 1, "tool": "final_from_result",
                                 "input": {"query_result": None}, "output": None})
-        elif precision_only and is_whole_number(last_sql_output):
+        elif precision_only and is_whole_number(last_sql_rows):
             trajectory.append({"step": steps_used + 1, "tool": "final_from_result",
                                 "input": {"query_result": last_sql_output, "skipped": "whole number"},
                                 "output": got})
@@ -204,8 +255,11 @@ def answer(question: str, provider, nudge: bool = False, normalize: bool = False
             tokens_in += response["prompt_eval_count"]
             tokens_out += response["eval_count"]
             cost_usd += response["cost_usd"]
-            parsed = FinalAnswer.model_validate_json(response["message"]["content"])
-            got = parsed.number
+            parsed = parse_final_answer(response["message"]["content"])
+            if parsed is None:
+                error = "final_from_result reply was not valid JSON; kept the submitted answer"
+            else:
+                got = parsed
             trajectory.append({"step": steps_used + 1, "tool": "final_from_result",
                                 "input": {"query_result": last_sql_output}, "output": got})
 
@@ -263,7 +317,7 @@ def main():
     results_path = f"data/results_agent{suffix}.jsonl"
 
     results = []
-    with open(results_path, "w") as f:
+    with results_writer(results_path) as write:
         for q in load_questions(args.questions):
             out = answer(q["question"], provider, nudge=args.nudge, normalize=args.normalize_quotes,
                          structured_final=args.structured_final,
@@ -271,10 +325,7 @@ def main():
                          precision_only=args.precision_only)
             row = {**q, **out, "correct": is_correct(out["got"], q["expected"])}
             results.append(row)
-            f.write(json.dumps(row) + "\n")
-            f.flush()  # saved the instant it's computed -- a later crash
-            # (e.g. hitting the retry ceiling on a paid API) only costs the
-            # questions not yet reached, not everything already answered.
+            write(row)  # saved to <results>.partial the instant it's computed
             status = "OK " if row["correct"] else "BAD"
             note = row["error"] or f"got={out['got']} expected={q['expected']} steps={out['steps_used']}"
             print(f"{q['id']:>2} {status} {note} nudges={out['nudges']}")

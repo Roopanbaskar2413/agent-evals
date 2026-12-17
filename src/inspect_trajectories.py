@@ -4,7 +4,9 @@ import re
 from src.agent import MAX_STEPS
 from src.grading import is_correct
 
-RESULTS = "data/results_agent.jsonl"
+# The best reported agent configuration's dev results. Pass --results to
+# inspect any other results file.
+RESULTS = "data/results_agent_nudge_normalizequotes_finalfromresult_precisiononly.jsonl"
 ORDER = ["no_submit_text", "ran_out_of_steps", "gave_up_after_errors",
          "silent_wrong", "wrong_after_recovery"]
 
@@ -14,21 +16,29 @@ def load(path=RESULTS):
         return [json.loads(line) for line in f]
 
 
+FINAL_TOOLS = ("submit_answer", "structured_final", "final_from_result")
+
+
 def strict_got(row):
     """Correctness counts only a real submit_answer call -- never a
-    plain-text reply, so this must match agent.py's own grading exactly."""
+    plain-text reply, so this must match agent.py's own grading exactly.
+    With --structured-final / --final-from-result the extra call's number
+    replaces the submitted one, so the last of these steps wins (reading
+    only submit_answer counted those configurations' recovered decimals
+    as failures)."""
+    got = None
     for t in row["trajectory"]:
-        if t["tool"] == "submit_answer":
-            return t["output"]
-    return None
+        if t["tool"] in FINAL_TOOLS:
+            got = t["output"]
+    return got
 
 
 def is_sql_error(output):
-    return bool(re.match(r"^[A-Za-z]+Error:", output))
+    return bool(re.match(r"^[A-Za-z]+(?:Error|Timeout):", str(output)))
 
 
 def parse_number(output):
-    m = re.search(r"-?\d+\.?\d*", output)
+    m = re.search(r"-?\d+\.?\d*", str(output))
     return float(m.group()) if m else None
 
 
@@ -69,9 +79,10 @@ def main():
     p.add_argument("--id", type=int, help="show the full trajectory for one question id")
     p.add_argument("--difficulty", choices=["easy", "medium", "hard"])
     p.add_argument("--bad", action="store_true", help="list each incorrect row with its classification")
+    p.add_argument("--results", default=RESULTS, help="path to an agent results .jsonl file")
     args = p.parse_args()
 
-    rows = load()
+    rows = load(args.results)
     if args.difficulty:
         rows = [r for r in rows if r["difficulty"] == args.difficulty]
 

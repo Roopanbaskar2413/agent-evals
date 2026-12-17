@@ -1,7 +1,7 @@
 import argparse
 import json
 import ollama
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from src.grading import load_questions, is_correct, summarize
 
 MODEL = "llama3.2"
@@ -25,9 +25,12 @@ def ask(question: str) -> dict:
         format=Answer.model_json_schema(),
         options={"temperature": 0},
     )
-    answer = Answer.model_validate_json(response["message"]["content"])
+    try:
+        got = Answer.model_validate_json(response["message"]["content"] or "").number
+    except ValidationError:
+        got = None
     return {
-        "got": answer.number,
+        "got": got,
         "tokens_in": response["prompt_eval_count"],
         "tokens_out": response["eval_count"],
     }

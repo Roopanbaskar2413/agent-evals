@@ -20,7 +20,8 @@ FAILURE_TYPES = ("no_submit_text", "ran_out_of_steps", "gave_up_after_errors",
 
 
 def load(path):
-    return [json.loads(l) for l in open(path)]
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
 
 
 def by_difficulty(rows):
@@ -59,6 +60,9 @@ def tokens_table():
     for name, dev_path, held_path in CONFIGS:
         for label, path in (("dev", dev_path), ("held-out", held_path)):
             rows = load(path)
+            if not rows:
+                lines.append(f"| {name} | {label} | - | - | - |")
+                continue
             tin = sum(r["tokens_in"] for r in rows) / len(rows)
             tout = sum(r["tokens_out"] for r in rows) / len(rows)
             correct = sum(r["correct"] for r in rows)

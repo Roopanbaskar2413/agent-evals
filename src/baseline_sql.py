@@ -1,9 +1,9 @@
 import argparse
-import json
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from src.db_tools import SCHEMA, run_query
 from src.grading import load_questions, is_correct, summarize
 from src.providers import get_provider
+from src.results_io import results_writer
 
 DEFAULT_MODEL = "llama3.2"
 QUESTIONS = "data/questions.jsonl"
@@ -27,13 +27,19 @@ def answer(question: str, provider) -> dict:
         response_schema=Query,
         temperature=0,
     )
-    sql = Query.model_validate_json(response["message"]["content"]).sql
     try:
-        rows = run_query(sql)
-        got = float(rows[0][0]) if rows and rows[0][0] is not None else None
-        error = None
-    except Exception as e:
-        got, error = None, f"{type(e).__name__}: {e}"
+        sql = Query.model_validate_json(response["message"]["content"] or "").sql
+    except ValidationError:
+        sql = None
+    if sql is None:
+        got, error = None, "model reply was not valid JSON for the Query schema"
+    else:
+        try:
+            rows = run_query(sql)
+            got = float(rows[0][0]) if rows and rows[0][0] is not None else None
+            error = None
+        except Exception as e:
+            got, error = None, f"{type(e).__name__}: {e}"
     return {
         "sql": sql,
         "got": got,
@@ -76,15 +82,12 @@ def main():
     )
 
     results = []
-    with open(results_path, "w") as f:
+    with results_writer(results_path) as write:
         for q in load_questions(args.questions):
             out = answer(q["question"], provider)
             row = {**q, **out, "correct": is_correct(out["got"], q["expected"])}
             results.append(row)
-            f.write(json.dumps(row) + "\n")
-            f.flush()  # saved the instant it's computed -- a later crash
-            # (e.g. hitting the retry ceiling on a paid API) only costs the
-            # questions not yet reached, not everything already answered.
+            write(row)  # saved to <results>.partial the instant it's computed
             status = "OK " if row["correct"] else "BAD"
             note = row["error"] or f"got={out['got']} expected={q['expected']}"
             print(f"{q['id']:>2} {status} {note}")

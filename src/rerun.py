@@ -1,8 +1,8 @@
 import argparse
-import json
 from src.agent import answer
 from src.grading import load_questions, is_correct
 from src.providers import get_provider
+from src.results_io import results_writer
 
 QUESTIONS = "data/questions_heldout.jsonl"
 RESULTS_TEMPLATE = "data/results_agent_normalizequotes_finalfromresult_precisiononly_heldout_run{n}.jsonl"
@@ -11,14 +11,13 @@ RESULTS_TEMPLATE = "data/results_agent_normalizequotes_finalfromresult_precision
 def run_once(n: int, questions: list, provider) -> list:
     results_path = RESULTS_TEMPLATE.format(n=n)
     results = []
-    with open(results_path, "w") as f:
+    with results_writer(results_path) as write:
         for q in questions:
             out = answer(q["question"], provider, nudge=True, normalize=True,
                          final_from_result=True, precision_only=True)
             row = {**q, **out, "correct": is_correct(out["got"], q["expected"])}
             results.append(row)
-            f.write(json.dumps(row) + "\n")
-            f.flush()
+            write(row)
             status = "OK " if row["correct"] else "BAD"
             note = row["error"] or f"got={out['got']} expected={q['expected']} steps={out['steps_used']}"
             print(f"run{n} {q['id']:>2} {status} {note}")
