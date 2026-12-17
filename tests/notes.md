@@ -1498,3 +1498,34 @@ no additional instability -- same clean determinism as before, now
 confirmed on the actual reported configuration rather than a different
 one. This supersedes the earlier "not re-checked under the new schema
 or with nudge" caveat in README/CLAUDE.md for this specific config.
+2026-12-17  Robustness fixes + test suite + CI (no model runs, no prompt or
+tool changes, so no score can move)
+Found by trying to break the harness with a scripted fake model:
+- an endless query (recursive CTE wrapped in SELECT) passed the SELECT check
+  and ran forever -> run_query now stops any query after 5s (QueryTimeout)
+- a crash mid-run wiped the saved results file (opened with "w" up front;
+  dying at Q4 left 3 of 31 rows) -> rows go to <results>.partial, the real
+  file is replaced only when the run finishes
+- one odd model reply crashed the whole run ("abc" or "20,232.22" as the
+  number, arguments as a JSON string, non-string SQL with
+  --normalize-quotes, bad JSON in the final-from-result call) -> recorded
+  as that question's error instead
+- --precision-only read only the first number in the result text, so
+  (3, 291.52) or ('2026-03-01', 5.5) counted as whole and skipped the
+  decimal fix -> now checks every number in the result rows.
+  Re-checked on all 528 saved successful run_sql results: 0 decisions
+  change, so no saved score is affected.
+- WITH queries and queries starting with a comment were rejected
+- inspect_trajectories defaulted to data/results_agent.jsonl (not in the
+  repo) and had no --results flag; it also read only submit_answer, so for
+  final-from-result configs it counted recovered decimals as failures
+  (16/31 shown vs 14/31 actually wrong) -> fixed, now agrees with the saved
+  verdict on every row of every agent results file
+- grader/summarize/report crashed on an empty results file or a missing
+  expected value
+- Gemini provider echoed every tool call back but answered only one
+  (inferred from the code, not run against the live API)
+Tests: 0 -> 124 (pytest, fake model, real DB and saved results), coverage
+87% of src. The suite also checks the README tables still match the saved
+results and that make_db/make_questions rebuild identical data.
+README tables: unchanged (checked by test).

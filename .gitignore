@@ -4,3 +4,6 @@ __pycache__/
 data/scratch/
 test_Data/
 .DS_Store
+.coverage
+.pytest_cache/
+*.jsonl.partial

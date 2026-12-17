@@ -11,12 +11,13 @@ An evaluation harness for a small agent that answers questions about a SQLite sh
 Setup:
 - `python3 -m venv .venv`
 - `source .venv/bin/activate`
-- `pip install ollama pydantic`
+- `pip install -r requirements.txt` (or `requirements-dev.txt` to run the tests)
 
 Also requires Ollama running with `llama3.2` pulled (`ollama pull llama3.2`).
 
 - `make demo` rebuilds the database and the 31 dev questions and runs the one-shot baseline; it ends by printing `Overall: 17/31 = 55%` with the easy/medium/hard breakdown (easy 12/15, medium 4/9, hard 1/7).
 - `make report` regenerates the tables below from the saved results in `data/`.
+- `make test` runs the test suite (pytest, 124 tests). It needs no model: a scripted fake model stands in for llama3.2, and the tests use the real database and the saved result files. GitHub Actions runs it on Python 3.12, 3.13 and 3.14 on every push.
 - Agent configurations run with `python -m src.agent` plus flags (`--nudge`, `--normalize-quotes`, `--final-from-result`, `--precision-only`, `--questions <file>`). Needs the venv active. `--nudge` is included in every reported agent configuration below (see "What broke").
 
 ## Results

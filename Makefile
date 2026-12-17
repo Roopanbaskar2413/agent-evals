@@ -1,4 +1,4 @@
-.PHONY: demo report
+.PHONY: demo report test
 
 demo:
 	.venv/bin/python -m src.make_db
@@ -7,3 +7,6 @@ demo:
 
 report:
 	.venv/bin/python -m src.report
+
+test:
+	.venv/bin/python -m pytest --cov=src --cov-report=term
